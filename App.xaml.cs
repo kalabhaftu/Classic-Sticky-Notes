@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using ClassicStickyNotes.Helpers;
 using ClassicStickyNotes.Models;
 using ClassicStickyNotes.Services;
 using WpfApplication = System.Windows.Application;
@@ -54,9 +55,24 @@ namespace ClassicStickyNotes
 
                 _notifyIcon.DoubleClick += (s, args) => ShowOrSpawnNotes();
 
-                var contextMenu = new System.Windows.Forms.ContextMenuStrip();
+                var contextMenu = new System.Windows.Forms.ContextMenuStrip
+                {
+                    ShowImageMargin = false,
+                    ShowCheckMargin = false,
+                    Font = new System.Drawing.Font("Segoe UI", 9.5f),
+                    Padding = new System.Windows.Forms.Padding(4),
+                    DropShadowEnabled = true
+                };
 
-                var itemNew = new System.Windows.Forms.ToolStripMenuItem("➕ New Note");
+                contextMenu.Opening += (s, args) =>
+                {
+                    bool isDark = SystemThemeHelper.IsDarkTheme();
+                    contextMenu.Renderer = new ModernTrayMenuRenderer(isDark);
+                };
+                contextMenu.Renderer = new ModernTrayMenuRenderer(SystemThemeHelper.IsDarkTheme());
+
+                var itemNew = new System.Windows.Forms.ToolStripMenuItem("New Note");
+                itemNew.ShortcutKeyDisplayString = "Ctrl+N";
                 itemNew.Click += (s, args) =>
                 {
                     var newNote = new NoteModel
@@ -70,10 +86,10 @@ namespace ClassicStickyNotes
                     win.Activate();
                 };
 
-                var itemShowAll = new System.Windows.Forms.ToolStripMenuItem("📋 Show All Notes");
+                var itemShowAll = new System.Windows.Forms.ToolStripMenuItem("Show All Notes");
                 itemShowAll.Click += (s, args) => ShowOrSpawnNotes();
 
-                var itemFolder = new System.Windows.Forms.ToolStripMenuItem("📁 Open Notes Folder");
+                var itemFolder = new System.Windows.Forms.ToolStripMenuItem("Open Notes Folder");
                 itemFolder.Click += (s, args) =>
                 {
                     try
@@ -83,7 +99,7 @@ namespace ClassicStickyNotes
                     catch { }
                 };
 
-                var itemAbout = new System.Windows.Forms.ToolStripMenuItem("ℹ️ About");
+                var itemAbout = new System.Windows.Forms.ToolStripMenuItem("About Classic Sticky Notes");
                 itemAbout.Click += (s, args) =>
                 {
                     foreach (Window win in Windows)
@@ -100,7 +116,7 @@ namespace ClassicStickyNotes
                     newWin.ShowAboutDialog();
                 };
 
-                var itemExit = new System.Windows.Forms.ToolStripMenuItem("❌ Exit");
+                var itemExit = new System.Windows.Forms.ToolStripMenuItem("Exit");
                 itemExit.Click += (s, args) =>
                 {
                     _notifyIcon.Visible = false;
@@ -113,6 +129,7 @@ namespace ClassicStickyNotes
                 contextMenu.Items.Add(itemFolder);
                 contextMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
                 contextMenu.Items.Add(itemAbout);
+                contextMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
                 contextMenu.Items.Add(itemExit);
 
                 _notifyIcon.ContextMenuStrip = contextMenu;

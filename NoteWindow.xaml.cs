@@ -68,7 +68,8 @@ namespace ClassicStickyNotes
             {
                 FontFamilyName = _note.FontFamily,
                 BaseFontSize = _note.FontSize,
-                IsSpellCheckEnabled = _note.IsSpellCheckEnabled
+                IsSpellCheckEnabled = _note.IsSpellCheckEnabled,
+                IsColorEmojiEnabled = _note.IsColorEmojiEnabled
             };
             _editor.DocumentChanged += OnDocumentChanged;
             _editor.LoadDocument(_note.Content);
@@ -405,6 +406,22 @@ namespace ClassicStickyNotes
                 isChecked: _note.IsSpellCheckEnabled
             ));
 
+            menu.Items.Add(CreateModernMenuItem(
+                _note.IsColorEmojiEnabled ? "Color Emojis: ON" : "Color Emojis: OFF",
+                "\xE790",
+                null,
+                () => {
+                    _note.IsColorEmojiEnabled = !_note.IsColorEmojiEnabled;
+                    if (_editor != null)
+                    {
+                        _editor.IsColorEmojiEnabled = _note.IsColorEmojiEnabled;
+                    }
+                    PerformSave();
+                    TxtFooterStats.Text = _note.IsColorEmojiEnabled ? "Color Emojis enabled" : "Monochrome Emojis enabled";
+                },
+                isChecked: _note.IsColorEmojiEnabled
+            ));
+
             menu.Items.Add(CreateModernMenuItem("Export to Markdown (.md)...", "\xE74E", null, () => ExportToMarkdown()));
             menu.Items.Add(CreateModernMenuItem("Copy All Text", "\xE8C8", null, () => {
                 if (_editor != null)
@@ -577,6 +594,17 @@ namespace ClassicStickyNotes
                 return;
             }
 
+            // Backspace / Delete when all or multiple lines are selected
+            if (e.Key == Key.Back || e.Key == Key.Delete)
+            {
+                if (_editor != null && (_editor.IsAllSelected || _editor.HasMultiLineSelection))
+                {
+                    e.Handled = true;
+                    _editor.DeleteSelection();
+                    return;
+                }
+            }
+
             // Undo: Ctrl+Z & Redo: Ctrl+Shift+Z
             if (e.Key == Key.Z && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
             {
@@ -662,7 +690,8 @@ namespace ClassicStickyNotes
                 FontFamily = _note.FontFamily,
                 FontSize = _note.FontSize,
                 IsPinned = _note.IsPinned,
-                IsSpellCheckEnabled = _note.IsSpellCheckEnabled
+                IsSpellCheckEnabled = _note.IsSpellCheckEnabled,
+                IsColorEmojiEnabled = _note.IsColorEmojiEnabled
             };
             NoteStorageService.SaveSingleNote(newNote);
             var win = new NoteWindow(newNote);

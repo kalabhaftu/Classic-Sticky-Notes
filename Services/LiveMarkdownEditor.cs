@@ -49,6 +49,7 @@ namespace ClassicStickyNotes.Services
         private int _dragStartLine = -1;
         private Point _dragStartPoint;
         private bool _isMouseDragging = false;
+        private bool _clearSelectionOnMouseUp = false;
 
         // Undo / Redo history
         private readonly Stack<DocumentSnapshot> _undoStack = new Stack<DocumentSnapshot>();
@@ -76,6 +77,23 @@ namespace ClassicStickyNotes.Services
                 }
             }
         }
+
+        private bool _isColorEmojiEnabled = true;
+        public bool IsColorEmojiEnabled
+        {
+            get => _isColorEmojiEnabled;
+            set
+            {
+                if (_isColorEmojiEnabled != value)
+                {
+                    _isColorEmojiEnabled = value;
+                    RebuildUI();
+                }
+            }
+        }
+
+        public bool IsAllSelected => _isAllSelected;
+        public bool HasMultiLineSelection => _isAllSelected || (_selectionStartLine >= 0 && _selectionEndLine >= 0 && _selectionStartLine != _selectionEndLine);
 
         public event Action? DocumentChanged;
 
@@ -105,40 +123,27 @@ namespace ClassicStickyNotes.Services
             _scrollViewer.PreviewMouseMove += ScrollViewer_PreviewMouseMove;
             _scrollViewer.PreviewMouseLeftButtonUp += ScrollViewer_PreviewMouseLeftButtonUp;
             _scrollViewer.PreviewMouseRightButtonUp += ScrollViewer_PreviewMouseRightButtonUp;
+            _scrollViewer.PreviewKeyDown += ScrollViewer_PreviewKeyDown;
 
-            // Clicking in the empty area below lines focuses or creates the bottom line
+            // Clicking in the empty area below lines focuses the end of the last line (never creates unwanted lines)
             _scrollViewer.MouseLeftButtonDown += (s, e) =>
             {
                 try
                 {
-                    if (e.OriginalSource == _scrollViewer || e.OriginalSource == _stackPanel)
-                    {
-                        ClearSelection();
+                    ClearSelection();
 
-                        if (_lines.Count == 0)
-                        {
-                            PushSnapshot();
-                            _lines.Add(new DocumentLine { RawText = "" });
-                            RebuildUI();
-                            ActivateLine(0, 0);
-                            NotifyChanged();
-                        }
-                        else
-                        {
-                            var last = _lines[_lines.Count - 1];
-                            if (!string.IsNullOrWhiteSpace(last.RawText))
-                            {
-                                PushSnapshot();
-                                _lines.Add(new DocumentLine { RawText = "" });
-                                RebuildUI();
-                                ActivateLine(_lines.Count - 1, 0);
-                                NotifyChanged();
-                            }
-                            else
-                            {
-                                ActivateLine(_lines.Count - 1, last.RawText.Length);
-                            }
-                        }
+                    if (_lines.Count == 0)
+                    {
+                        PushSnapshot();
+                        _lines.Add(new DocumentLine { RawText = "" });
+                        RebuildUI();
+                        ActivateLine(0, 0);
+                        NotifyChanged();
+                    }
+                    else
+                    {
+                        int lastIdx = _lines.Count - 1;
+                        ActivateLine(lastIdx, _lines[lastIdx].RawText.Length);
                     }
                 }
                 catch (Exception ex)
@@ -316,19 +321,55 @@ namespace ClassicStickyNotes.Services
 
                 Point pt = e.GetPosition(_stackPanel);
                 int fromSource = GetLineIndexFromSource(e.OriginalSource as DependencyObject);
+
+                // Clicking in the empty area below lines activates the end of the last line
+                if (fromSource < 0)
+                {
+                    double bottomOfLast = 0;
+                    if (_lines.Count > 0)
+                    {
+                        var lastC = _lines[_lines.Count - 1].Container;
+                        if (lastC != null)
+                        {
+                            try
+                            {
+                                Point rel = lastC.TranslatePoint(new Point(0, lastC.ActualHeight), _stackPanel);
+                                bottomOfLast = rel.Y;
+                            }
+                            catch { }
+                        }
+                    }
+
+                    if (pt.Y >= bottomOfLast - 4)
+                    {
+                        ClearSelection();
+                        if (_lines.Count > 0)
+                        {
+                            int lastIdx = _lines.Count - 1;
+                            ActivateLine(lastIdx, _lines[lastIdx].RawText.Length);
+                        }
+                        else
+                        {
+                            _lines.Add(new DocumentLine { RawText = "" });
+                            RebuildUI();
+                            ActivateLine(0, 0);
+                            NotifyChanged();
+                        }
+                        _dragStartLine = -1;
+                        _isMouseDragging = false;
+                        _clearSelectionOnMouseUp = false;
+                        return;
+                    }
+                }
+
                 _dragStartLine = fromSource >= 0 ? fromSource : GetLineAtPoint(pt);
                 _dragStartPoint = pt;
                 _isMouseDragging = false;
 
-                // If user clicks outside current selection, clear existing selection
-                if (_selectionStartLine >= 0 && _selectionEndLine >= 0)
+                // If user clicks while selection is active, clear selection on mouse up unless dragging begins
+                if (_isAllSelected || (_selectionStartLine >= 0 && _selectionEndLine >= 0))
                 {
-                    int min = Math.Min(_selectionStartLine, _selectionEndLine);
-                    int max = Math.Max(_selectionStartLine, _selectionEndLine);
-                    if (_dragStartLine < min || _dragStartLine > max)
-                    {
-                        ClearSelection();
-                    }
+                    _clearSelectionOnMouseUp = true;
                 }
             }
             catch { }
@@ -350,6 +391,7 @@ namespace ClassicStickyNotes.Services
                     if (!_isMouseDragging && (currentLine != _dragStartLine || deltaY > 5 || deltaX > 10))
                     {
                         _isMouseDragging = true;
+                        _clearSelectionOnMouseUp = false;
                         if (!object.ReferenceEquals(Mouse.Captured, _scrollViewer))
                         {
                             Mouse.Capture(_scrollViewer, CaptureMode.SubTree);
@@ -386,6 +428,7 @@ namespace ClassicStickyNotes.Services
                 {
                     _isMouseDragging = false;
                     _dragStartLine = -1;
+                    _clearSelectionOnMouseUp = false;
 
                     if (_selectionStartLine >= 0 && _selectionEndLine >= 0 && _selectionStartLine != _selectionEndLine)
                     {
@@ -395,10 +438,95 @@ namespace ClassicStickyNotes.Services
                         return;
                     }
                 }
+                else if (_clearSelectionOnMouseUp)
+                {
+                    _clearSelectionOnMouseUp = false;
+                    ClearSelection();
+                }
 
                 _dragStartLine = -1;
             }
             catch { }
+        }
+
+        private void ScrollViewer_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            try
+            {
+                // Delete or Backspace deletes full selection
+                if (e.Key == Key.Back || e.Key == Key.Delete)
+                {
+                    if (_isAllSelected || HasMultiLineSelection)
+                    {
+                        e.Handled = true;
+                        DeleteSelection();
+                        return;
+                    }
+                }
+
+                // ESC: Clear multi-line selection
+                if (e.Key == Key.Escape)
+                {
+                    if (_isAllSelected || _selectionStartLine >= 0)
+                    {
+                        e.Handled = true;
+                        ClearSelection();
+                        return;
+                    }
+                }
+
+                // Navigation shortcuts when ScrollViewer has focus
+                if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+                {
+                    if (e.Key == Key.Home)
+                    {
+                        e.Handled = true;
+                        ClearSelection();
+                        ActivateLine(0, 0);
+                        _scrollViewer.ScrollToTop();
+                        return;
+                    }
+                    if (e.Key == Key.End)
+                    {
+                        e.Handled = true;
+                        ClearSelection();
+                        int last = Math.Max(0, _lines.Count - 1);
+                        ActivateLine(last, _lines[last].RawText.Length);
+                        _scrollViewer.ScrollToBottom();
+                        return;
+                    }
+                }
+
+                if (e.Key == Key.PageUp)
+                {
+                    e.Handled = true;
+                    int target = Math.Max(0, (_activeLineIndex >= 0 ? _activeLineIndex : 0) - 6);
+                    ClearSelection();
+                    ActivateLine(target, 0);
+                    if (target < _lines.Count && _lines[target].Container != null)
+                    {
+                        _lines[target].Container!.BringIntoView();
+                    }
+                    return;
+                }
+
+                if (e.Key == Key.PageDown)
+                {
+                    e.Handled = true;
+                    int target = Math.Min(Math.Max(0, _lines.Count - 1), (_activeLineIndex >= 0 ? _activeLineIndex : 0) + 6);
+                    ClearSelection();
+                    ActivateLine(target, 0);
+                    if (target < _lines.Count && _lines[target].Container != null)
+                    {
+                        _lines[target].Container!.BringIntoView();
+                    }
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("ScrollViewer_PreviewKeyDown", ex);
+            }
         }
 
         private void ScrollViewer_PreviewMouseRightButtonUp(object sender, MouseButtonEventArgs e)
@@ -717,6 +845,15 @@ namespace ClassicStickyNotes.Services
         // RENDER INACTIVE LINE FORMATTING
         // ==========================================
 
+        private TextBlock CreateRenderTextBlock()
+        {
+            if (_isColorEmojiEnabled)
+            {
+                return new Emoji.Wpf.TextBlock();
+            }
+            return new TextBlock();
+        }
+
         private void RenderInactiveLine(DocumentLine item, int index)
         {
             string raw = item.RawText;
@@ -779,16 +916,14 @@ namespace ClassicStickyNotes.Services
                         _ => BaseFontSize * 1.05
                     };
 
-                    var tb = new TextBlock
-                    {
-                        FontSize = size,
-                        FontWeight = FontWeights.Bold,
-                        FontFamily = new FontFamily(FontFamilyName),
-                        Foreground = Theme.TextBrush,
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 3, 0, 2),
-                        Cursor = Cursors.IBeam
-                    };
+                    var tb = CreateRenderTextBlock();
+                    tb.FontSize = size;
+                    tb.FontWeight = FontWeights.Bold;
+                    tb.FontFamily = new FontFamily(FontFamilyName);
+                    tb.Foreground = Theme.TextBrush;
+                    tb.TextWrapping = TextWrapping.Wrap;
+                    tb.Margin = new Thickness(0, 3, 0, 2);
+                    tb.Cursor = Cursors.IBeam;
 
                     AppendInlineFormatting(tb.Inlines, headingText, Theme, size);
                     tb.MouseLeftButtonDown += (s, e) =>
@@ -840,14 +975,12 @@ namespace ClassicStickyNotes.Services
                 DockPanel.SetDock(cb, Dock.Left);
                 dock.Children.Add(cb);
 
-                var tb = new TextBlock
-                {
-                    FontSize = BaseFontSize,
-                    FontFamily = new FontFamily(FontFamilyName),
-                    Foreground = isChecked ? Theme.SubduedTextBrush : Theme.TextBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                    Cursor = Cursors.IBeam
-                };
+                var tb = CreateRenderTextBlock();
+                tb.FontSize = BaseFontSize;
+                tb.FontFamily = new FontFamily(FontFamilyName);
+                tb.Foreground = isChecked ? Theme.SubduedTextBrush : Theme.TextBrush;
+                tb.TextWrapping = TextWrapping.Wrap;
+                tb.Cursor = Cursors.IBeam;
 
                 if (isChecked)
                 {
@@ -890,14 +1023,12 @@ namespace ClassicStickyNotes.Services
                 DockPanel.SetDock(bulletSymbol, Dock.Left);
                 dock.Children.Add(bulletSymbol);
 
-                var tb = new TextBlock
-                {
-                    FontSize = BaseFontSize,
-                    FontFamily = new FontFamily(FontFamilyName),
-                    Foreground = Theme.TextBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                    Cursor = Cursors.IBeam
-                };
+                var tb = CreateRenderTextBlock();
+                tb.FontSize = BaseFontSize;
+                tb.FontFamily = new FontFamily(FontFamilyName);
+                tb.Foreground = Theme.TextBrush;
+                tb.TextWrapping = TextWrapping.Wrap;
+                tb.Cursor = Cursors.IBeam;
 
                 AppendInlineFormatting(tb.Inlines, bulletText, Theme, BaseFontSize);
                 dock.Children.Add(tb);
@@ -936,14 +1067,12 @@ namespace ClassicStickyNotes.Services
                 DockPanel.SetDock(numSymbol, Dock.Left);
                 dock.Children.Add(numSymbol);
 
-                var tb = new TextBlock
-                {
-                    FontSize = BaseFontSize,
-                    FontFamily = new FontFamily(FontFamilyName),
-                    Foreground = Theme.TextBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                    Cursor = Cursors.IBeam
-                };
+                var tb = CreateRenderTextBlock();
+                tb.FontSize = BaseFontSize;
+                tb.FontFamily = new FontFamily(FontFamilyName);
+                tb.Foreground = Theme.TextBrush;
+                tb.TextWrapping = TextWrapping.Wrap;
+                tb.Cursor = Cursors.IBeam;
 
                 AppendInlineFormatting(tb.Inlines, numText, Theme, BaseFontSize);
                 dock.Children.Add(tb);
@@ -973,14 +1102,12 @@ namespace ClassicStickyNotes.Services
                     Cursor = Cursors.IBeam
                 };
 
-                var tb = new TextBlock
-                {
-                    FontStyle = FontStyles.Italic,
-                    Foreground = Theme.SubduedTextBrush,
-                    FontSize = BaseFontSize,
-                    FontFamily = new FontFamily(FontFamilyName),
-                    TextWrapping = TextWrapping.Wrap
-                };
+                var tb = CreateRenderTextBlock();
+                tb.FontStyle = FontStyles.Italic;
+                tb.Foreground = Theme.SubduedTextBrush;
+                tb.FontSize = BaseFontSize;
+                tb.FontFamily = new FontFamily(FontFamilyName);
+                tb.TextWrapping = TextWrapping.Wrap;
 
                 AppendInlineFormatting(tb.Inlines, qText, Theme, BaseFontSize);
                 border.Child = tb;
@@ -998,14 +1125,12 @@ namespace ClassicStickyNotes.Services
             }
 
             // 8. Standard Line with Markdown formatting
-            var defaultTb = new TextBlock
-            {
-                FontSize = BaseFontSize,
-                FontFamily = new FontFamily(FontFamilyName),
-                Foreground = Theme.TextBrush,
-                TextWrapping = TextWrapping.Wrap,
-                Cursor = Cursors.IBeam
-            };
+            var defaultTb = CreateRenderTextBlock();
+            defaultTb.FontSize = BaseFontSize;
+            defaultTb.FontFamily = new FontFamily(FontFamilyName);
+            defaultTb.Foreground = Theme.TextBrush;
+            defaultTb.TextWrapping = TextWrapping.Wrap;
+            defaultTb.Cursor = Cursors.IBeam;
 
             AppendInlineFormatting(defaultTb.Inlines, raw, Theme, BaseFontSize);
 
@@ -1226,14 +1351,13 @@ namespace ClassicStickyNotes.Services
                     return;
                 }
 
-                // If document is in multi-line selection mode, typing or deleting replaces selection
-                if (_isAllSelected || (_selectionStartLine >= 0 && _selectionEndLine >= 0 && _selectionStartLine != _selectionEndLine))
+                // If document is in multi-line selection mode or select all, Backspace/Delete deletes selection
+                if (_isAllSelected || HasMultiLineSelection)
                 {
                     if (e.Key == Key.Back || e.Key == Key.Delete)
                     {
                         e.Handled = true;
-                        PushSnapshot();
-                        DeleteSelectedLines();
+                        DeleteSelection();
                         return;
                     }
                 }
@@ -1341,6 +1465,92 @@ namespace ClassicStickyNotes.Services
                         WrapSelection(tb, "[", "](https://)");
                         return;
                     }
+                }
+
+                // 11. HOME & END (with Ctrl for top/bottom of document, Shift for selection)
+                if (e.Key == Key.Home && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+                {
+                    e.Handled = true;
+                    if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+                    {
+                        if (_selectionStartLine < 0) _selectionStartLine = lineIdx;
+                        _selectionEndLine = 0;
+                        UpdateSelectionHighlight();
+                    }
+                    else
+                    {
+                        ClearSelection();
+                    }
+                    ActivateLine(0, 0);
+                    _scrollViewer.ScrollToTop();
+                    return;
+                }
+
+                if (e.Key == Key.End && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+                {
+                    e.Handled = true;
+                    int lastIdx = Math.Max(0, _lines.Count - 1);
+                    int lastLen = _lines[lastIdx].RawText.Length;
+                    if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+                    {
+                        if (_selectionStartLine < 0) _selectionStartLine = lineIdx;
+                        _selectionEndLine = lastIdx;
+                        UpdateSelectionHighlight();
+                    }
+                    else
+                    {
+                        ClearSelection();
+                    }
+                    ActivateLine(lastIdx, lastLen);
+                    _scrollViewer.ScrollToBottom();
+                    return;
+                }
+
+                // 12. PAGE UP & PAGE DOWN (Jump 6 lines, with Shift for selection)
+                if (e.Key == Key.PageUp)
+                {
+                    e.Handled = true;
+                    int target = Math.Max(0, lineIdx - 6);
+                    int col = tb.CaretIndex;
+                    if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+                    {
+                        if (_selectionStartLine < 0) _selectionStartLine = lineIdx;
+                        _selectionEndLine = target;
+                        UpdateSelectionHighlight();
+                    }
+                    else
+                    {
+                        ClearSelection();
+                    }
+                    ActivateLine(target, col);
+                    if (target < _lines.Count && _lines[target].Container != null)
+                    {
+                        _lines[target].Container!.BringIntoView();
+                    }
+                    return;
+                }
+
+                if (e.Key == Key.PageDown)
+                {
+                    e.Handled = true;
+                    int target = Math.Min(Math.Max(0, _lines.Count - 1), lineIdx + 6);
+                    int col = tb.CaretIndex;
+                    if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+                    {
+                        if (_selectionStartLine < 0) _selectionStartLine = lineIdx;
+                        _selectionEndLine = target;
+                        UpdateSelectionHighlight();
+                    }
+                    else
+                    {
+                        ClearSelection();
+                    }
+                    ActivateLine(target, col);
+                    if (target < _lines.Count && _lines[target].Container != null)
+                    {
+                        _lines[target].Container!.BringIntoView();
+                    }
+                    return;
                 }
             }
             catch (Exception ex)
@@ -1617,6 +1827,12 @@ namespace ClassicStickyNotes.Services
                 return string.Join(Environment.NewLine, _lines.Skip(min).Take(max - min + 1).Select(l => l.RawText));
             }
             return string.Empty;
+        }
+
+        public void DeleteSelection()
+        {
+            PushSnapshot();
+            DeleteSelectedLines();
         }
 
         private void DeleteSelectedLines()
