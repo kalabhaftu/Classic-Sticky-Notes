@@ -10,7 +10,7 @@
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <AssemblyName>ClassicStickyNotes</AssemblyName>
     <RootNamespace>ClassicStickyNotes</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <Product>Classic Sticky Notes</Product>
     <Company>Antigravity</Company>
   </PropertyGroup>

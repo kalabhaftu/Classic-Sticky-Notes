@@ -102,13 +102,13 @@ namespace ClassicStickyNotes
             _note.UpdatedAt = DateTime.Now;
 
             NoteStorageService.SaveSingleNote(_note);
-            UpdateStats();
+            UpdateStats(_note.Content);
         }
 
-        private void UpdateStats()
+        private void UpdateStats(string? savedText = null)
         {
             if (_editor == null) return;
-            string text = _editor.GetFullDocumentText();
+            string text = savedText ?? _editor.GetFullDocumentText();
             int chars = text.Length;
             int words = string.IsNullOrWhiteSpace(text) 
                 ? 0 

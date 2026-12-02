@@ -16,6 +16,8 @@ namespace ClassicStickyNotes.Services
     public class DocumentLine
     {
         public string RawText { get; set; } = string.Empty;
+        public int Index { get; set; }
+        public string? RenderedText { get; set; }
         public UIElement? DisplayElement { get; set; }
         public TextBox? EditBox { get; set; }
         public Border? Container { get; set; }
@@ -56,6 +58,8 @@ namespace ClassicStickyNotes.Services
         private readonly Stack<DocumentSnapshot> _redoStack = new Stack<DocumentSnapshot>();
         private readonly DispatcherTimer _typingSnapshotTimer;
         private bool _isTypingDirty = false;
+        private bool _isRebuilding;
+        private const int MaxUndoSnapshots = 100;
 
         public NoteTheme Theme { get; set; }
         public string FontFamilyName { get; set; } = "Segoe UI";
@@ -87,6 +91,8 @@ namespace ClassicStickyNotes.Services
                 if (_isColorEmojiEnabled != value)
                 {
                     _isColorEmojiEnabled = value;
+                    _stackPanel.Children.Clear();
+                    foreach (var line in _lines) line.Container = null;
                     RebuildUI();
                 }
             }
@@ -183,6 +189,12 @@ namespace ClassicStickyNotes.Services
                 }
 
                 _undoStack.Push(snapshot);
+                if (_undoStack.Count > MaxUndoSnapshots)
+                {
+                    var recent = _undoStack.Take(MaxUndoSnapshots).Reverse().ToArray();
+                    _undoStack.Clear();
+                    foreach (var entry in recent) _undoStack.Push(entry);
+                }
                 _redoStack.Clear(); // New mutation clears redo history
             }
             catch (Exception ex)
@@ -693,15 +705,40 @@ namespace ClassicStickyNotes.Services
         {
             try
             {
-                _stackPanel.Children.Clear();
+                _isRebuilding = true;
+                var retained = new HashSet<DocumentLine>(_lines);
+                for (int i = _stackPanel.Children.Count - 1; i >= 0; i--)
+                {
+                    if (_stackPanel.Children[i] is Border old && old.Tag is DocumentLine line && !retained.Contains(line))
+                        _stackPanel.Children.RemoveAt(i);
+                }
 
                 for (int i = 0; i < _lines.Count; i++)
                 {
                     var item = _lines[i];
-                    int index = i;
+                    item.Index = i;
+                    if (item.Container != null && item.Container.Parent == _stackPanel)
+                    {
+                        if (item.EditBox != null && item.EditBox.Text != item.RawText)
+                            item.EditBox.Text = item.RawText;
+                        if (item.RenderedText != item.RawText)
+                        {
+                            RenderInactiveLine(item, i);
+                            if (item.Container.Child is Grid existingGrid)
+                            {
+                                existingGrid.Children.Clear();
+                                if (item.DisplayElement != null) existingGrid.Children.Add(item.DisplayElement);
+                                if (item.EditBox != null) existingGrid.Children.Add(item.EditBox);
+                            }
+                        }
+                        if (item.DisplayElement != null)
+                            item.DisplayElement.Visibility = i == _activeLineIndex ? Visibility.Collapsed : Visibility.Visible;
+                        if (item.EditBox != null)
+                            item.EditBox.Visibility = i == _activeLineIndex ? Visibility.Visible : Visibility.Collapsed;
+                        continue;
+                    }
 
-                    RenderInactiveLine(item, index);
-
+                    RenderInactiveLine(item, i);
                     var tb = new TextBox
                     {
                         Text = item.RawText,
@@ -716,53 +753,41 @@ namespace ClassicStickyNotes.Services
                         Foreground = Theme.TextBrush,
                         CaretBrush = Theme.TextBrush,
                         SelectionBrush = Theme.SelectionBrush,
-                        Visibility = (index == _activeLineIndex) ? Visibility.Visible : Visibility.Collapsed
+                        Visibility = i == _activeLineIndex ? Visibility.Visible : Visibility.Collapsed
                     };
                     tb.SpellCheck.IsEnabled = _isSpellCheckEnabled;
-
                     StyleActiveEditBox(tb, item.RawText);
-
-                    tb.PreviewKeyDown += (s, e) => EditBox_PreviewKeyDown(tb, index, e);
+                    tb.PreviewKeyDown += (s, e) => EditBox_PreviewKeyDown(tb, item.Index, e);
                     tb.TextChanged += (s, e) =>
                     {
-                        try
-                        {
-                            item.RawText = tb.Text;
-                            StyleActiveEditBox(tb, tb.Text);
-                            _isTypingDirty = true;
-                            _typingSnapshotTimer.Stop();
-                            _typingSnapshotTimer.Start();
-                            NotifyChanged();
-                        }
-                        catch { }
+                        if (_isRebuilding) return;
+                        item.RawText = tb.Text;
+                        StyleActiveEditBox(tb, tb.Text);
+                        _isTypingDirty = true;
+                        _typingSnapshotTimer.Stop();
+                        _typingSnapshotTimer.Start();
+                        NotifyChanged();
                     };
-
-                    tb.ContextMenuOpening += (s, e) =>
-                    {
-                        tb.ContextMenu = CreateEditorContextMenu(index, tb);
-                    };
-
+                    tb.ContextMenuOpening += (s, e) => tb.ContextMenu = CreateEditorContextMenu(item.Index, tb);
                     item.EditBox = tb;
-
                     var grid = new Grid();
                     if (item.DisplayElement != null)
                     {
-                        item.DisplayElement.Visibility = (index == _activeLineIndex) ? Visibility.Collapsed : Visibility.Visible;
+                        item.DisplayElement.Visibility = i == _activeLineIndex ? Visibility.Collapsed : Visibility.Visible;
                         grid.Children.Add(item.DisplayElement);
                     }
                     grid.Children.Add(tb);
-
                     var container = new Border
                     {
+                        Tag = item,
                         Background = Brushes.Transparent,
                         CornerRadius = new CornerRadius(4),
                         Padding = new Thickness(2, 1, 2, 1),
                         Margin = new Thickness(0, 1, 0, 1),
                         Child = grid
                     };
-
                     item.Container = container;
-                    _stackPanel.Children.Add(container);
+                    _stackPanel.Children.Insert(i, container);
                 }
 
                 UpdateSelectionHighlight();
@@ -771,6 +796,7 @@ namespace ClassicStickyNotes.Services
             {
                 Logger.LogError("RebuildUI", ex);
             }
+            finally { _isRebuilding = false; }
         }
 
         public void ActivateLine(int index, int? preferredCaretIndex = null)
@@ -857,6 +883,7 @@ namespace ClassicStickyNotes.Services
         private void RenderInactiveLine(DocumentLine item, int index)
         {
             string raw = item.RawText;
+            item.RenderedText = raw;
             string trimmed = raw.Trim();
 
             // 1. Empty Line
@@ -873,7 +900,7 @@ namespace ClassicStickyNotes.Services
                     if (_isMouseDragging) return;
                     e.Handled = true;
                     ClearSelection();
-                    ActivateLine(index, 0);
+                    ActivateLine(item.Index, 0);
                 };
                 item.DisplayElement = spacer;
                 return;
@@ -894,7 +921,7 @@ namespace ClassicStickyNotes.Services
                     if (_isMouseDragging) return;
                     e.Handled = true;
                     ClearSelection();
-                    ActivateLine(index, raw.Length);
+                    ActivateLine(item.Index, raw.Length);
                 };
                 item.DisplayElement = lineBorder;
                 return;
@@ -931,7 +958,7 @@ namespace ClassicStickyNotes.Services
                         if (_isMouseDragging) return;
                         e.Handled = true;
                         ClearSelection();
-                        ActivateLine(index);
+                        ActivateLine(item.Index);
                     };
                     item.DisplayElement = tb;
                     return;
@@ -962,7 +989,7 @@ namespace ClassicStickyNotes.Services
                     PushSnapshot();
                     bool newChecked = cb.IsChecked == true;
                     item.RawText = Regex.Replace(item.RawText, @"(\[\s*)[ xX](\s*\])", newChecked ? "[x]" : "[ ]");
-                    RenderInactiveLine(item, index);
+                    RenderInactiveLine(item, item.Index);
                     if (item.Container?.Child is Grid g)
                     {
                         g.Children.Clear();
@@ -996,7 +1023,7 @@ namespace ClassicStickyNotes.Services
                     if (IsInsideCheckBox(e.OriginalSource as DependencyObject)) return;
                     e.Handled = true;
                     ClearSelection();
-                    ActivateLine(index);
+                    ActivateLine(item.Index);
                 };
 
                 item.DisplayElement = dock;
@@ -1038,7 +1065,7 @@ namespace ClassicStickyNotes.Services
                     if (_isMouseDragging) return;
                     e.Handled = true;
                     ClearSelection();
-                    ActivateLine(index);
+                    ActivateLine(item.Index);
                 };
 
                 item.DisplayElement = dock;
@@ -1082,7 +1109,7 @@ namespace ClassicStickyNotes.Services
                     if (_isMouseDragging) return;
                     e.Handled = true;
                     ClearSelection();
-                    ActivateLine(index);
+                    ActivateLine(item.Index);
                 };
 
                 item.DisplayElement = dock;
@@ -1117,7 +1144,7 @@ namespace ClassicStickyNotes.Services
                     if (_isMouseDragging) return;
                     e.Handled = true;
                     ClearSelection();
-                    ActivateLine(index);
+                    ActivateLine(item.Index);
                 };
 
                 item.DisplayElement = border;
@@ -1139,7 +1166,7 @@ namespace ClassicStickyNotes.Services
                 if (_isMouseDragging) return;
                 e.Handled = true;
                 ClearSelection();
-                ActivateLine(index);
+                ActivateLine(item.Index);
             };
 
             item.DisplayElement = defaultTb;
